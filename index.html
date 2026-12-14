@@ -14,6 +14,7 @@
 	<link rel="stylesheet" type="text/css" href="css/icon.min.css">
 	<script src="https://code.jquery.com/jquery-3.1.1.min.js" integrity="sha256-hVVnYaiADRTO2PzUGmuLJr8BLUSjGIZsDYGmIJLv2b8=" crossorigin="anonymous"></script>
 	<script src="js/semantic.min.js"></script>
+	<script src="js/jsQR.js"></script>
 	
 	<link rel="preconnect" href="https://fonts.googleapis.com">
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -120,8 +121,52 @@
 			}
 		}
 
+		/* Eingabebox wächst mit dem Inhalt (QR-Bereich) */
+		#tokenenter.center {
+			height: fit-content;
+		}
+		.qr-drop {
+			border: 2px dashed rgba(34,36,38,.25);
+			border-radius: .5em;
+			padding: 1em;
+			margin: 0 0 1em;
+			text-align: center;
+			color: rgba(0,0,0,.6);
+			transition: background-color .15s, border-color .15s;
+		}
+		.qr-drop.dragover {
+			background-color: #e8f4ff;
+			border-color: #2185d0;
+		}
+		#tokenenter .qr-buttons .ui.button {
+			display: inline-block;
+			width: auto;
+			max-width: none;
+			margin: .5em .25em 0;
+		}
+		.qr-scanner {
+			margin: 0 0 1em;
+			text-align: center;
+		}
+		.qr-scanner video {
+			width: 100%;
+			max-height: 50vh;
+			border-radius: .5em;
+			background: #000;
+			object-fit: cover;
+		}
+		#tokenenter .qr-scanner .ui.button {
+			margin: .5em auto 0;
+		}
+		.qr-hint-touch {
+			display: none;
+		}
+		#qrmessage {
+			margin: 0 0 1em;
+		}
+
 		/* Mobile: Smartphones (Hochformat) und niedrige Viewports (Querformat) */
-		@media screen and (max-width: 600px), screen and (max-height: 500px) {
+		@media screen and (max-width: 600px), screen and (max-height: 700px) {
 			.title-header {
 				position: static;
 				display: block;
@@ -158,6 +203,9 @@
 			.ui.input > input {
 				font-size: 16px;
 			}
+			#tokenenter .qr-buttons .ui.button {
+				margin: .5em 0 0;
+			}
 			.totp {
 				height: auto;
 			}
@@ -171,8 +219,11 @@
 
 		/* Bookmarklet per Drag & Drop ist auf Touch-Geräten nicht möglich */
 		@media (hover: none) and (pointer: coarse) {
-			.bookmarklet-hint {
+			.bookmarklet-hint, .qr-hint-desktop {
 				display: none;
+			}
+			.qr-hint-touch {
+				display: inline;
 			}
 		}
 	</style>
@@ -190,6 +241,30 @@
 				<i class="key icon"></i>
 				Enter your TOTP Token below
 			</div>
+			<div id="qrdrop" class="qr-drop">
+				<i class="qrcode icon"></i>
+				<span class="qr-hint-desktop">Drop a QR code image here or paste it (Ctrl+V)</span>
+				<span class="qr-hint-touch">Read a QR code</span>
+				<div class="qr-buttons">
+					<button type="button" class="ui basic labeled icon button" onclick="startQrScan();">
+						<i class="camera icon"></i>
+						Scan with webcam
+					</button>
+					<button type="button" class="ui basic labeled icon button" onclick="document.getElementById('qrfile').click();">
+						<i class="upload icon"></i>
+						Choose image
+					</button>
+				</div>
+				<input type="file" id="qrfile" accept="image/*" style="display:none;">
+			</div>
+			<div id="qrscanner" class="qr-scanner" style="display:none;">
+				<video id="qrvideo" playsinline muted></video>
+				<button type="button" class="ui basic labeled icon button" onclick="stopQrScan();">
+					<i class="times icon"></i>
+					Cancel
+				</button>
+			</div>
+			<div id="qrmessage" class="ui small message" style="display:none;"></div>
 			<div class="field">
 				<div class="ui left icon input">
 					<input type="text" id="tokenname" placeholder="Name... (Optional)">
@@ -608,5 +683,219 @@
 		}
     }
   </script>
+<script>
+	// ---- QR-Code-Import: Webcam, Drag & Drop, Bild auswählen, Einfügen (Ctrl+V) ----
+	// Alles läuft lokal im Browser, das Bild bzw. Kamerabild verlässt das Gerät nicht.
+	var qrStream = null;
+	var qrCanvas = document.createElement('canvas');
+	var qrCtx = qrCanvas.getContext('2d', { willReadFrequently: true });
+
+	function isTokenEnterVisible() {
+		return document.getElementById("tokenenter").style.display !== "none";
+	}
+
+	function showQrMessage(text, type) {
+		var msg = document.getElementById("qrmessage");
+		msg.className = "ui small message " + (type || "");
+		msg.textContent = text;
+		msg.style.display = text ? "" : "none";
+	}
+
+	// Entfernt Zeichen, die im Namen das Bookmarklet (javascript:-URL) aufbrechen könnten
+	function sanitizeName(name) {
+		return name.replace(/["'`\\%<>\r\n]/g, "").trim();
+	}
+
+	// Wertet den Inhalt eines QR-Codes aus: otpauth://totp/... oder ein reines Base32-Secret
+	function parseOtpText(text) {
+		text = (text || "").trim();
+
+		if (/^otpauth-migration:/i.test(text)) {
+			throw new Error("This is a Google Authenticator export QR code, which is not supported. Please use the original setup QR code of the account.");
+		}
+
+		var m = text.match(/^otpauth:\/\/([^\/?]+)\/?([^?]*)(\?.*)?$/i);
+		if (!m) {
+			var plain = text.replace(/[\s=]/g, "").toUpperCase();
+			if (/^[A-Z2-7]{16,}$/.test(plain)) return { secret: plain, name: "" };
+			throw new Error("The QR code does not contain a TOTP link (otpauth://).");
+		}
+
+		if (m[1].toLowerCase() !== "totp") {
+			throw new Error("Only TOTP is supported (QR code is of type \"" + m[1] + "\").");
+		}
+
+		var params = new URLSearchParams(m[3] || "");
+		var secret = (params.get("secret") || "").replace(/[\s=]/g, "").toUpperCase();
+		if (!/^[A-Z2-7]+$/.test(secret)) {
+			throw new Error("The QR code does not contain a valid secret.");
+		}
+
+		var algorithm = (params.get("algorithm") || "SHA1").toUpperCase().replace("-", "");
+		var digits = params.get("digits") || "6";
+		var period = params.get("period") || "30";
+		if (algorithm !== "SHA1" || digits !== "6" || period !== "30") {
+			throw new Error("Unsupported settings in QR code (" + algorithm + ", " + digits + " digits, " + period + " s). Only SHA1, 6 digits and 30 s are supported.");
+		}
+
+		var label = "";
+		try { label = decodeURIComponent(m[2] || ""); } catch (e) { label = m[2] || ""; }
+		var issuer = params.get("issuer") || "";
+		var name = label;
+		if (issuer && label.toLowerCase().indexOf(issuer.toLowerCase()) !== 0) {
+			name = label ? issuer + ": " + label : issuer;
+		}
+		return { secret: secret, name: sanitizeName(name) };
+	}
+
+	function applyQrResult(text) {
+		try {
+			var result = parseOtpText(text);
+			document.getElementById("tokentosubmit").value = result.secret;
+			var nameField = document.getElementById("tokenname");
+			if (!nameField.value && result.name) nameField.value = result.name;
+			showQrMessage("QR code read successfully" + (result.name ? " (" + result.name + ")" : "") + ". Check the name and click Submit.", "positive");
+			return true;
+		} catch (err) {
+			showQrMessage(err.message, "negative");
+			return false;
+		}
+	}
+
+	// Sucht einen QR-Code in einem Bild (Canvas-Quelle) und gibt den Text zurück oder null
+	function findQrInSource(source, width, height, attemptBoth) {
+		// Sehr große Bilder verkleinern, sonst wird jsQR langsam
+		var scale = Math.min(1, 1600 / Math.max(width, height));
+		qrCanvas.width = Math.round(width * scale);
+		qrCanvas.height = Math.round(height * scale);
+		qrCtx.drawImage(source, 0, 0, qrCanvas.width, qrCanvas.height);
+		var img = qrCtx.getImageData(0, 0, qrCanvas.width, qrCanvas.height);
+		var code = jsQR(img.data, img.width, img.height, { inversionAttempts: attemptBoth ? "attemptBoth" : "dontInvert" });
+		return code ? code.data : null;
+	}
+
+	function decodeQrFile(file) {
+		if (!file || !/^image\//.test(file.type)) {
+			showQrMessage("Please use an image file (PNG, JPG, ...).", "negative");
+			return;
+		}
+		var url = URL.createObjectURL(file);
+		var img = new Image();
+		img.onload = function() {
+			var text = findQrInSource(img, img.naturalWidth, img.naturalHeight, true);
+			URL.revokeObjectURL(url);
+			if (text === null) {
+				showQrMessage("No QR code found in the image.", "negative");
+			} else {
+				applyQrResult(text);
+			}
+		};
+		img.onerror = function() {
+			URL.revokeObjectURL(url);
+			showQrMessage("The image could not be loaded.", "negative");
+		};
+		img.src = url;
+	}
+
+	async function startQrScan() {
+		if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+			showQrMessage("Webcam access is not available. The page must be opened via HTTPS.", "negative");
+			return;
+		}
+		stopQrScan();
+		showQrMessage("");
+		try {
+			qrStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+		} catch (err) {
+			var text = err.name === "NotAllowedError" ? "Webcam access was denied." :
+			           err.name === "NotFoundError" ? "No webcam found." :
+			           "Webcam could not be started (" + err.name + ").";
+			showQrMessage(text, "negative");
+			return;
+		}
+		var video = document.getElementById("qrvideo");
+		video.srcObject = qrStream;
+		document.getElementById("qrdrop").style.display = "none";
+		document.getElementById("qrscanner").style.display = "";
+		await video.play().catch(function() {});
+		requestAnimationFrame(scanQrFrame);
+	}
+
+	function scanQrFrame() {
+		if (!qrStream) return;
+		var video = document.getElementById("qrvideo");
+		if (video.readyState >= video.HAVE_ENOUGH_DATA && video.videoWidth) {
+			var text = findQrInSource(video, video.videoWidth, video.videoHeight, false);
+			if (text !== null) {
+				stopQrScan();
+				applyQrResult(text);
+				return;
+			}
+		}
+		requestAnimationFrame(scanQrFrame);
+	}
+
+	function stopQrScan() {
+		if (qrStream) {
+			qrStream.getTracks().forEach(function(t) { t.stop(); });
+			qrStream = null;
+		}
+		var video = document.getElementById("qrvideo");
+		video.srcObject = null;
+		document.getElementById("qrscanner").style.display = "none";
+		document.getElementById("qrdrop").style.display = "";
+	}
+
+	document.getElementById("qrfile").addEventListener("change", function() {
+		if (this.files.length) decodeQrFile(this.files[0]);
+		this.value = "";
+	});
+
+	// Drag & Drop auf die ganze Seite, damit ein knapp danebengeworfenes Bild nicht im Browser geöffnet wird
+	var qrDragDepth = 0;
+	document.addEventListener("dragenter", function(e) {
+		if (!isTokenEnterVisible()) return;
+		e.preventDefault();
+		qrDragDepth++;
+		document.getElementById("qrdrop").classList.add("dragover");
+	});
+	document.addEventListener("dragleave", function(e) {
+		if (!isTokenEnterVisible()) return;
+		qrDragDepth = Math.max(0, qrDragDepth - 1);
+		if (qrDragDepth === 0) document.getElementById("qrdrop").classList.remove("dragover");
+	});
+	document.addEventListener("dragover", function(e) {
+		if (!isTokenEnterVisible()) return;
+		e.preventDefault();
+		e.dataTransfer.dropEffect = "copy";
+	});
+	document.addEventListener("drop", function(e) {
+		if (!isTokenEnterVisible()) return;
+		e.preventDefault();
+		qrDragDepth = 0;
+		document.getElementById("qrdrop").classList.remove("dragover");
+		var dt = e.dataTransfer;
+		if (dt.files && dt.files.length) {
+			decodeQrFile(dt.files[0]);
+		} else if (/^otpauth:/i.test(dt.getData("text/plain") || "")) {
+			applyQrResult(dt.getData("text/plain"));
+		} else {
+			showQrMessage("Please drop an image file. Images dragged from another web page are not supported, save the image first.", "negative");
+		}
+	});
+
+	// Bild aus der Zwischenablage (z. B. Screenshot) einfügen
+	document.addEventListener("paste", function(e) {
+		if (!isTokenEnterVisible() || !e.clipboardData) return;
+		var items = e.clipboardData.items || [];
+		for (var i = 0; i < items.length; i++) {
+			if (items[i].kind === "file" && /^image\//.test(items[i].type)) {
+				e.preventDefault();
+				decodeQrFile(items[i].getAsFile());
+				return;
+			}
+		}
+	});
+</script>
 </body>
 </html>
