@@ -2,6 +2,8 @@
 
 <head>
 	<title>SSTOTP</title>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
 	
 	<link rel="apple-touch-icon" sizes="180x180" href="img/favicon/apple-touch-icon.png">
 	<link rel="icon" type="image/png" sizes="32x32" href="img/favicon/favicon-32x32.png">
@@ -117,6 +119,62 @@
 				height: 150px;
 			}
 		}
+
+		/* Mobile: Smartphones (Hochformat) und niedrige Viewports (Querformat) */
+		@media screen and (max-width: 600px), screen and (max-height: 500px) {
+			.title-header {
+				position: static;
+				display: block;
+				margin: 16px 16px 0;
+			}
+			.title-header img {
+				width: 40px;
+				height: 40px;
+			}
+			h1 {
+				font-size: 24px;
+			}
+			.center {
+				position: static;
+				width: auto;
+				max-width: 500px;
+				height: auto;
+				margin: 16px auto;
+				padding: 0 12px;
+			}
+			.ui.placeholder.segment {
+				min-height: 0;
+				padding: 1em;
+			}
+			#tokenenter .ui.placeholder.segment .field,
+			#tokenenter .ui.placeholder.segment .button {
+				width: 100%;
+				max-width: none;
+			}
+			.ui.input {
+				width: 100%;
+			}
+			/* 16px verhindert das automatische Zoomen von iOS beim Fokussieren */
+			.ui.input > input {
+				font-size: 16px;
+			}
+			.totp {
+				height: auto;
+			}
+			#totp1, #totp2 {
+				font-size: min(16vw, 18vh, 100px);
+			}
+			#totp1 {
+				padding-right: 0.2em;
+			}
+		}
+
+		/* Bookmarklet per Drag & Drop ist auf Touch-Geräten nicht möglich */
+		@media (hover: none) and (pointer: coarse) {
+			.bookmarklet-hint {
+				display: none;
+			}
+		}
 	</style>
 
 </head>
@@ -140,7 +198,7 @@
 			</div>
 			<div class="field">
 				<div class="ui left icon input">
-					<input type="text" id="tokentosubmit" placeholder="Token...">
+					<input type="text" id="tokentosubmit" placeholder="Token..." autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
 					<i class="key icon"></i>
 				</div>
 			</div>
@@ -161,9 +219,11 @@
 				<div class="label" id='timeleft'></div>
 			</div>
 			
-			Drag <a class='ui blue button' id="booklet">TOTP</a> to your bookmarks toolbar.
-			<br />
-			<br />
+			<div class="bookmarklet-hint">
+				Drag <a class='ui blue button' id="booklet">TOTP</a> to your bookmarks toolbar.
+				<br />
+				<br />
+			</div>
 			<button class="ui labeled basic icon button" onclick="reset();">
 				<i class="undo icon"></i>
 				Reset
